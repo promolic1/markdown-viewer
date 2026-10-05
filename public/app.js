@@ -716,14 +716,20 @@
       p.innerHTML = html;
       items.push(p);
     };
-    const offline = agentMissing && (kind === 'none' || kind === 'fs');
-    if (offline) note('No encuentro <code>mdview</code>. Ejecútalo en tu máquina (en la carpeta que quieras) y pulsa Reintentar.');
+    const local = kind === 'none' || kind === 'fs';
+    const offline = local && (agentMissing || agentWaiting);
+    if (local && agentWaiting) {
+      note('Buscando <code>mdview</code>… ' + escapeHtml(PERMISSION_HINT));
+    } else if (offline) {
+      note('No encuentro <code>mdview</code>. Ejecútalo en tu máquina (en la carpeta que quieras) y pulsa Reintentar. '
+        + escapeHtml(PERMISSION_HINT));
+    }
     if (canUseFs && kind !== 'server') {
       items.push(button('Abrir carpeta', () => pickRoot('dir')), button('Abrir archivo', () => pickRoot('file')));
     } else if (!offline && (kind === 'none' || kind === 'fs')) {
       note('Para abrir archivos locales ejecuta <code>mdview --web</code> en la carpeta que quieras, o usa <b>Chrome</b> o <b>Edge</b>.');
     }
-    if (offline) items.push(button('Reintentar', () => connectAgent()));
+    if (offline && !agentWaiting) items.push(button('Reintentar', () => connectAgent()));
     bar.hidden = !items.length;
     bar.classList.toggle('stacked', items.some((el) => el.tagName === 'P'));
     bar.replaceChildren(...items);
@@ -1190,7 +1196,7 @@ ${wrap.innerHTML}
     if (isDirty()) e.preventDefault();
   });
 
-  // --- Boot ----------------------------------------------------------------
+  // --- Sources -------------------------------------------------------------
 
   function useSource(source) {
     state.source = source;
@@ -1321,7 +1327,50 @@ ${wrap.innerHTML}
   // `mdview --web` opens this page with #agent=…&token=…[&file=…]. The
   // fragment never leaves the browser; we keep the pairing for next time.
 
+  // Browsers ask before a public site may reach this machine ("Local Network
+  // Access"); the request stays pending until the user answers. So we wait
+  // generously, and say what the prompt is about.
+  const AGENT_PATIENCE_MS = 120000;
+  const PERMISSION_HINT = 'Si el navegador pregunta si este sitio puede acceder a apps o dispositivos de este equipo, acepta: es para hablar con mdview.';
   let agentMissing = false;
+  let agentWaiting = false;
+
+  function savedAgent() {
+    const saved = store.get('agent', null);
+    return saved && ServerSource.isAgentUrl(saved.url) ? saved : null;
+  }
+
+  // Resolves to a ServerSource or null, tracking the state for the sidebar.
+  function probeAgent(timeoutMs = AGENT_PATIENCE_MS) {
+    const saved = savedAgent();
+    if (!saved) return Promise.resolve(null);
+    agentWaiting = true;
+    return ServerSource.detect(saved.url, saved.token, timeoutMs).then((source) => {
+      agentWaiting = false;
+      agentMissing = !source;
+      return source;
+    });
+  }
+
+  // Wait for mdview, explaining the permission prompt if it takes a moment.
+  async function probeAgentPatiently() {
+    const hint = setTimeout(() => showBanner('agent', 'Conectando con mdview… ' + PERMISSION_HINT), 700);
+    const source = await probeAgent();
+    clearTimeout(hint);
+    hideBanner('agent');
+    return source;
+  }
+
+  async function connectAgent() {
+    renderSidebar();
+    const source = await probeAgentPatiently();
+    if (!source) {
+      renderSidebar();
+      flash('mdview no responde');
+      return;
+    }
+    await switchSource(source);
+  }
 
   function takePairing() {
     const hash = new URLSearchParams(location.hash.slice(1));
@@ -1334,24 +1383,6 @@ ${wrap.innerHTML}
     return { file: hash.get('file') };
   }
 
-  async function findAgent() {
-    const saved = store.get('agent', null);
-    if (!saved || !ServerSource.isAgentUrl(saved.url)) return null;
-    const source = await ServerSource.detect(saved.url, saved.token, 2500);
-    agentMissing = !source;
-    return source;
-  }
-
-  async function connectAgent() {
-    const source = await findAgent();
-    if (!source) {
-      renderSidebar();
-      flash('mdview no responde');
-      return;
-    }
-    await switchSource(source);
-  }
-
   // --- Boot ----------------------------------------------------------------
 
   async function boot() {
@@ -1360,7 +1391,21 @@ ${wrap.innerHTML}
     const pairing = takePairing();
     const file = params.get('file') || (pairing && pairing.file);
     // Served by mdview itself, or the web version with a local mdview.
-    const server = (await ServerSource.detect()) || (await findAgent());
+    let server = await ServerSource.detect();
+    let background = null;
+    if (!server && savedAgent()) {
+      if (pairing) {
+        server = await probeAgentPatiently();
+      } else {
+        // Don't hold the page hostage to a pending permission prompt.
+        const probe = probeAgent();
+        server = await Promise.race([probe, new Promise((r) => setTimeout(() => r(undefined), 2500))]);
+        if (server === undefined) {
+          server = null;
+          background = probe;
+        }
+      }
+    }
     useSource(server || new NullSource());
 
     if (!(server && file && (await openFile(file, location.hash || undefined, { confirmed: true })))) {
@@ -1369,6 +1414,14 @@ ${wrap.innerHTML}
     }
     // First visit to the web version: show where "Abrir carpeta" lives.
     if (!server && (ui.panel === undefined || agentMissing)) setPanel('files');
+    if (background) {
+      // Connect as soon as mdview answers (e.g. once the user allows it),
+      // unless they've opened something else in the meantime.
+      background.then((source) => {
+        if (source && state.source.kind === 'none') switchSource(source, file);
+        else renderSidebar();
+      });
+    }
     if (!server && canUseFs) {
       fsRoots = await FsSource.recentRoots();
       renderSidebar();
