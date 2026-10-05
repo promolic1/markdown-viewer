@@ -1410,9 +1410,11 @@ ${wrap.innerHTML}
     }
     useSource(server || new NullSource());
 
-    if (!(server && file && (await openFile(file, location.hash || undefined, { confirmed: true })))) {
+    // No file in the URL (e.g. a bookmark): reopen the last one of this folder.
+    const target = file || (server && store.get(recentKey(), []).find((f) => state.files.includes(f)));
+    if (!(server && target && (await openFile(target, location.hash || undefined, { confirmed: true })))) {
       await loadScratch();
-      if (server && !file && state.files.length && ui.panel == null) setPanel('files');
+      if (server && !target && state.files.length && ui.panel == null) setPanel('files');
     }
     // First visit to the web version: show where "Abrir carpeta" lives.
     if (!server && (ui.panel === undefined || agentMissing)) setPanel('files');
