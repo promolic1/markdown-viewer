@@ -1334,6 +1334,7 @@ ${wrap.innerHTML}
   const PERMISSION_HINT = 'Si el navegador pregunta si este sitio puede acceder a apps o dispositivos de este equipo, acepta: es para hablar con mdview.';
   let agentMissing = false;
   let agentWaiting = false;
+  let agentFile = null; // file the pairing link asked for, until we connect
 
   function savedAgent() {
     const saved = store.get('agent', null);
@@ -1369,7 +1370,7 @@ ${wrap.innerHTML}
       flash('mdview no responde');
       return;
     }
-    await switchSource(source);
+    await switchSource(source, agentFile);
   }
 
   function takePairing() {
@@ -1390,6 +1391,7 @@ ${wrap.innerHTML}
     const params = new URLSearchParams(location.search);
     const pairing = takePairing();
     const file = params.get('file') || (pairing && pairing.file);
+    agentFile = file;
     // Served by mdview itself, or the web version with a local mdview.
     let server = await ServerSource.detect();
     let background = null;
