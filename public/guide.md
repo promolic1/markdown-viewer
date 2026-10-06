@@ -1,15 +1,23 @@
-# 👋 Bienvenido a Markdown Viewer
+# 📘 Guía de Markdown Viewer
 
-Esto es el **borrador**: lo que escribas aquí se guarda solo en tu navegador. Para trabajar con archivos reales, ábrelos desde la terminal y cualquier cambio en disco (vim, VS Code, un script…) aparecerá aquí al instante.
+Esta guía es de **solo lectura**. Para escribir, ciérrala (× junto al nombre) y usarás el **borrador**: una hoja que se guarda sola en este navegador y que puedes convertir en archivo con **Guardar como…**.
+
+## Trabajar con archivos
 
 ```sh
 mdview notas.md      # abre un archivo (si no existe, se crea al guardar)
 mdview ~/docs        # abre una carpeta y lista todos sus .md
+mdview               # la carpeta donde estás
 ```
 
-¿Usas la versión publicada? Ejecuta `mdview` en tu máquina y pulsa **Conectar con mdview** (arriba a la derecha): funciona en cualquier navegador, Firefox incluido.
+Cualquier cambio en disco (vim, VS Code, un script…) aparece aquí al instante.
 
-En **Chrome o Edge** no necesitas instalar nada: abre una carpeta o un archivo desde la barra lateral (o arrástralo a la página) y también se actualizará solo cuando cambie en disco.
+- **Versión publicada, cualquier navegador:** con `mdview` corriendo, pulsa **Conectar con mdview** (arriba a la derecha). La primera vez te pide el código que `mdview` muestra en su terminal.
+- **Chrome o Edge, sin instalar nada:** abre una carpeta o un archivo desde la barra lateral, o arrástralo a la página.
+
+Con una carpeta abierta puedes crear archivos con **+** en la barra lateral.
+
+# Chuleta de Markdown
 
 ## Encabezados
 # H1

@@ -18,6 +18,7 @@ const VENDOR = {
   'cm-markdown.js': 'codemirror/mode/markdown/markdown.js',
   'cm-gfm.js': 'codemirror/mode/gfm/gfm.js',
   'cm-continuelist.js': 'codemirror/addon/edit/continuelist.js',
+  'cm-placeholder.js': 'codemirror/addon/display/placeholder.js',
 };
 
 module.exports = { VENDOR };

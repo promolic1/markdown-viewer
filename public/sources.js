@@ -56,8 +56,10 @@ class ServerSource {
   }
 
   // Every mdview running on this machine: [{ url, name, paired, root? }].
-  static async scan(token, timeoutMs) {
-    const found = await Promise.all(ServerSource.agentUrls().map(async (url) => {
+  // `extra`: addresses known from a pairing link, e.g. a custom --port.
+  static async scan(token, timeoutMs, extra = []) {
+    const urls = [...new Set([...extra.filter(ServerSource.isAgentUrl), ...ServerSource.agentUrls()])];
+    const found = await Promise.all(urls.map(async (url) => {
       try {
         const res = await fetch(url + 'api/hello', {
           cache: 'no-store',

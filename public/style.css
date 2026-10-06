@@ -130,6 +130,43 @@ button { font: inherit; color: inherit; }
   padding: 0 4px;
 }
 .icon-btn:hover { color: var(--text); }
+.sidebar-head-actions { display: flex; align-items: center; gap: 2px; }
+#new-file-btn { font-size: 20px; }
+.close-file {
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.close-file:hover { color: var(--text); background: var(--btn-hover); }
+.CodeMirror pre.CodeMirror-placeholder { color: var(--faint); font-style: italic; }
+.empty-state {
+  max-width: 460px;
+  margin: 12vh auto 0;
+  padding: 0 24px;
+  text-align: center;
+  color: var(--muted);
+}
+.empty-state h3 { margin: 0 0 8px; color: var(--text); font-size: 18px; }
+.empty-state p { margin: 0 0 16px; line-height: 1.6; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.empty-actions .tool { padding: 6px 12px; }
+.name-input {
+  width: 100%;
+  margin: 4px 0 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px var(--mono);
+  outline: none;
+}
+.name-input:focus { border-color: var(--accent); }
 .source-bar {
   display: flex;
   gap: 6px;

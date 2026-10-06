@@ -86,6 +86,17 @@ gcloud run deploy markdown-viewer --source . \
 
 Publicado en https://markdown-viewer-536609787755.us-central1.run.app
 
+## Borrador, guía y archivos
+
+- **Borrador:** lo que se ve sin archivo abierto. Arranca vacío y se guarda
+  solo en el navegador (uno por navegador). «Guardar como…» (o Ctrl+S) lo
+  convierte en archivo: en la carpeta conectada si la hay, con el diálogo
+  «Guardar como» del sistema en Chrome/Edge, o como descarga si no hay nada.
+- **Guía:** documento de ayuda de solo lectura (botón ? de la barra izquierda).
+- **Archivos:** × junto al nombre lo cierra y vuelve al borrador; + en la
+  barra lateral crea uno nuevo en la carpeta del archivo actual (cuando hay
+  carpeta: `mdview`, `mdview` conectado o carpeta abierta en Chrome).
+
 ## Cómo funciona
 
 - `public/sources.js` define las «fuentes» de archivos (`ServerSource`,

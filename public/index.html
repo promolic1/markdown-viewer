@@ -23,6 +23,9 @@
     <button class="rail-btn" id="scratch-btn" title="Borrador (se guarda en el navegador)">
       <svg viewBox="0 0 24 24"><path d="M15.5 4.5l4 4L9 19H5v-4z"/><path d="M13.5 6.5l4 4"/></svg>
     </button>
+    <button class="rail-btn" id="guide-btn" title="Guía de Markdown Viewer">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.5"/><path d="M12 16.6v.1"/></svg>
+    </button>
     <span class="rail-spacer"></span>
     <span class="live-dot" id="live-dot" title="Conectando…"></span>
   </nav>
@@ -30,7 +33,10 @@
   <aside class="sidebar" id="sidebar" hidden>
     <div class="sidebar-head">
       <span id="sidebar-title">Archivos</span>
-      <button class="icon-btn" id="sidebar-close" title="Cerrar">×</button>
+      <span class="sidebar-head-actions">
+        <button class="icon-btn" id="new-file-btn" title="Nuevo archivo" hidden>+</button>
+        <button class="icon-btn" id="sidebar-close" title="Cerrar">×</button>
+      </span>
     </div>
     <div class="source-bar" id="source-bar" hidden></div>
     <input class="filter" id="filter" type="search" placeholder="Filtrar…" autocomplete="off" spellcheck="false">
@@ -70,6 +76,7 @@
             <span class="dot dot-green"></span>
             <span>Editor</span>
             <span class="filename" id="filename"></span>
+            <button class="close-file" id="close-file" title="Cerrar (volver al borrador)" hidden>×</button>
             <span class="dirty" id="dirty" hidden title="Cambios sin guardar">●</span>
             <span class="flash" id="flash"></span>
           </div>
@@ -115,17 +122,22 @@
           </div>
         </div>
         <div class="pane-body preview-body" id="preview-scroll">
+          <div class="empty-state" id="empty-state" hidden>
+            <h3>Hoja en blanco</h3>
+            <p>Escribe Markdown a la izquierda y lo verás aquí. Este borrador se guarda solo en tu navegador.</p>
+            <div class="empty-actions" id="empty-actions"></div>
+          </div>
           <article id="preview"></article>
         </div>
       </section>
     </main>
   </div>
 
-  <dialog class="dialog" id="connect-dialog">
+  <dialog class="dialog" id="dialog">
     <form method="dialog" class="dialog-close"><button class="icon-btn" title="Cerrar">×</button></form>
-    <h2>Conectar con mdview</h2>
-    <div class="dialog-body" id="connect-body"></div>
-    <div class="dialog-actions" id="connect-actions"></div>
+    <h2 id="dialog-title"></h2>
+    <div class="dialog-body" id="dialog-body"></div>
+    <div class="dialog-actions" id="dialog-actions"></div>
   </dialog>
 
   <script src="vendor/codemirror.js"></script>
@@ -133,6 +145,7 @@
   <script src="vendor/cm-markdown.js"></script>
   <script src="vendor/cm-gfm.js"></script>
   <script src="vendor/cm-continuelist.js"></script>
+  <script src="vendor/cm-placeholder.js"></script>
   <script src="vendor/markdown-it.js"></script>
   <script src="vendor/markdown-it-footnote.js"></script>
   <script src="vendor/purify.js"></script>

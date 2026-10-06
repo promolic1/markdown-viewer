@@ -52,7 +52,8 @@
     rootKey: '', // identifies the open folder, for per-folder recents
     rootName: '',
     files: [],
-    path: null, // null → scratch buffer (lives in localStorage)
+    path: null, // null → scratch buffer (lives in localStorage), or the guide
+    guide: false, // showing the read-only guide instead of the scratch buffer
     diskHash: null, // hash of the version on disk we are based on
     diskContent: '', // that version's text; dirty = editor differs from it
     exists: true,
@@ -299,6 +300,7 @@
       html = `<pre>${escapeHtml(String(err && err.stack || err))}</pre>`;
     }
     const changed = patchPreview(html);
+    renderEmptyState();
     lineMapDirty = true;
     updateStats(src);
 
@@ -398,6 +400,7 @@
     spellcheck: false,
     autofocus: false,
     viewportMargin: 30,
+    placeholder: 'Escribe Markdown aquí… (este borrador se guarda solo en tu navegador)',
     extraKeys: {
       Enter: 'newlineAndIndentContinueMarkdownList',
       Tab: (c) => (c.somethingSelected() ? c.indentSelection('add') : c.replaceSelection('  ')),
@@ -411,8 +414,12 @@
   cm.on('change', (_, change) => {
     scheduleRender(change.origin === '+disk');
     if (state.path === null) {
-      clearTimeout(scratchTimer);
-      scratchTimer = setTimeout(() => store.set('scratch', cm.getValue()), 300);
+      if (!state.guide) {
+        clearTimeout(scratchTimer);
+        scratchTimer = setTimeout(() => {
+          if (state.path === null && !state.guide) store.set('scratch', cm.getValue());
+        }, 300);
+      }
     } else if (ui.autosave && change.origin !== '+disk' && change.origin !== 'setValue') {
       clearTimeout(autosaveTimer);
       autosaveTimer = setTimeout(() => save(), 700);
@@ -457,26 +464,35 @@
   function updateDirty() {
     const dirty = isDirty();
     els.dirty.hidden = !dirty;
-    els.save.disabled = state.path === null || (!dirty && state.exists);
-    const name = state.path ? basename(state.path) : 'Borrador';
+    els.save.disabled = state.path !== null && !dirty && state.exists;
+    const name = state.path ? basename(state.path) : state.guide ? 'Guía' : 'Borrador';
     document.title = `${dirty ? '● ' : ''}${name} — Markdown Viewer`;
   }
 
   function updateChrome() {
-    const scratch = state.path === null;
-    els.filename.textContent = scratch ? 'borrador' : state.path + (state.exists ? '' : ' (nuevo)');
-    els.filename.title = scratch ? 'Guardado en el navegador' : state.path;
-    els.reset.textContent = scratch ? 'Reset' : 'Recargar';
-    els.reset.title = scratch ? 'Restaurar el texto de bienvenida' : 'Volver a leer el archivo del disco';
-    els.save.hidden = scratch;
-    els.autosave.parentElement.hidden = scratch;
+    const scratch = state.path === null && !state.guide;
+    const file = state.path !== null;
+    els.filename.textContent = file ? state.path + (state.exists ? '' : ' (nuevo)')
+      : state.guide ? 'guía (solo lectura)' : 'borrador';
+    els.filename.title = file ? state.path : state.guide ? 'Documento de ayuda' : 'Guardado en el navegador';
+    $('#close-file').hidden = scratch;
+    // Files: Guardar + Recargar. Scratch: Guardar como… The guide: neither.
+    els.save.hidden = state.guide;
+    els.save.textContent = scratch ? 'Guardar como…' : 'Guardar';
+    els.save.title = scratch ? 'Convertir el borrador en un archivo (Ctrl+S)' : 'Ctrl+S';
+    els.reset.hidden = !file;
+    els.reset.textContent = 'Recargar';
+    els.reset.title = 'Volver a leer el archivo del disco';
+    els.autosave.parentElement.hidden = !file;
     $('#scratch-btn').classList.toggle('active', scratch);
+    $('#guide-btn').classList.toggle('active', state.guide);
     const url = new URL(location.href);
-    if (scratch) url.searchParams.delete('file');
-    else url.searchParams.set('file', state.path);
+    if (file) url.searchParams.set('file', state.path);
+    else url.searchParams.delete('file');
     history.replaceState(null, '', url);
     updateDirty();
     renderSidebar();
+    renderEmptyState();
   }
 
   let flashTimer = 0;
@@ -522,14 +538,21 @@
     return confirm(`«${state.path}» tiene cambios sin guardar. ¿Descartarlos?`);
   }
 
-  function load(path, content, hash) {
+  function load(path, content, hash, { guide = false } = {}) {
+    // Flush a pending scratch save before the buffer is replaced.
+    if (scratchTimer && state.path === null && !state.guide) store.set('scratch', cm.getValue());
+    clearTimeout(scratchTimer);
+    scratchTimer = 0;
     state.path = path;
+    state.guide = guide;
+    cm.setOption('readOnly', guide);
     state.exists = content !== null;
     state.diskContent = content ?? '';
     state.diskHash = hash;
     state.source.setActive(path);
     hideBanner('conflict');
     hideBanner('deleted');
+    if (path !== null || guide) hideBanner('welcome');
     els.flash.classList.remove('show');
     els.flash.textContent = '';
     preview.textContent = '';
@@ -561,16 +584,47 @@
   }
 
   async function openScratch() {
-    if (state.path === null || !(await confirmLeave())) return;
-    load(null, store.get('scratch', null) ?? (await welcome()), null);
+    if ((state.path === null && !state.guide) || !(await confirmLeave())) return;
+    await loadScratch();
   }
 
-  async function welcome() {
+  // × next to the file name: back to the scratch buffer.
+  const closeFile = () => openScratch();
+
+  async function guideText() {
     try {
-      return await (await fetch('static/welcome.md')).text();
+      return await (await fetch('static/guide.md')).text();
     } catch {
-      return '# Borrador\n';
+      return '# Guía\n\nNo se pudo cargar la guía.\n';
     }
+  }
+
+  async function openGuide() {
+    if (state.guide || !(await confirmLeave())) return;
+    load(null, await guideText(), null, { guide: true });
+  }
+
+  // The scratch buffer starts empty. Earlier versions seeded it with the old
+  // welcome text; if it still looks like that, offer to clear it (it may have
+  // the user's edits, so never silently).
+  async function scratchText() {
+    return store.get('scratch', null) || '';
+  }
+
+  function offerToClearOldWelcome() {
+    const text = state.path === null && !state.guide ? cm.getValue() : '';
+    if (!text.startsWith('# 👋 Bienvenido a Markdown Viewer') || store.get('welcome-checked', false)) return;
+    showBanner('welcome', 'Tu borrador todavía tiene el texto de bienvenida de antes. Ahora la guía vive aparte (botón ?).', [
+      ['Vaciar borrador', () => {
+        if (state.path === null && !state.guide) cm.setValue('');
+        store.set('welcome-checked', true);
+        hideBanner();
+      }],
+      ['Conservar', () => {
+        store.set('welcome-checked', true);
+        hideBanner();
+      }],
+    ]);
   }
 
   // Server says the file on disk is now (content, hash). Decide what to do.
@@ -794,6 +848,7 @@
     const panel = ui.panel;
     sidebar.hidden = !panel;
     for (const b of $$('.rail-btn[data-panel]')) b.classList.toggle('active', b.dataset.panel === panel);
+    $('#new-file-btn').hidden = !canCreate();
     if (!panel) return;
     renderSourceBar();
 
@@ -916,6 +971,10 @@
 
   preview.addEventListener('click', (e) => {
     const box = e.target.closest('input.task-list-item-checkbox');
+    if (box && cm.getOption('readOnly')) {
+      e.preventDefault();
+      return;
+    }
     if (box) {
       const li = box.closest('li[data-line]');
       if (!li) return;
@@ -944,14 +1003,10 @@
 
   // --- Toolbar -------------------------------------------------------------
 
-  els.save.onclick = () => save();
+  els.save.onclick = () => (state.path === null ? saveAs() : save());
 
   els.reset.onclick = async () => {
-    if (state.path === null) {
-      if (!confirm('¿Reemplazar el borrador con el texto de bienvenida?')) return;
-      cm.setValue(await welcome());
-      return;
-    }
+    if (state.path === null) return;
     if (isDirty() && !confirm('¿Descartar los cambios sin guardar y recargar desde disco?')) return;
     try {
       const d = await fetchFile(state.path);
@@ -1013,7 +1068,7 @@
 
     const css = async (name) => (await fetch('vendor/' + name)).text();
     const [gh, hlLight, hlDark] = await Promise.all([css('gh-auto.css'), css('hljs-light.css'), css('hljs-dark.css')]);
-    const name = state.path ? basename(state.path) : 'borrador.md';
+    const name = state.path ? basename(state.path) : state.guide ? 'guia-markdown-viewer.md' : 'borrador.md';
     const h1 = body.querySelector('h1');
     const title = (h1 && h1.textContent.trim()) || name.replace(/\.[^.]+$/, '');
     const wrap = document.createElement('div');
@@ -1049,7 +1104,7 @@ ${wrap.innerHTML}
 
   async function download(format) {
     const src = cm.getValue();
-    const name = state.path ? basename(state.path) : 'borrador.md';
+    const name = state.path ? basename(state.path) : state.guide ? 'guia-markdown-viewer.md' : 'borrador.md';
     if (format === 'html') {
       try {
         const html = await exportHtml(src);
@@ -1180,7 +1235,8 @@ ${wrap.innerHTML}
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      if (state.path === null) flash('el borrador se guarda solo');
+      if (state.guide) flash('la guía es de solo lectura');
+      else if (state.path === null) saveAs();
       else save();
     } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
       e.preventDefault();
@@ -1213,7 +1269,8 @@ ${wrap.innerHTML}
   }
 
   async function loadScratch() {
-    load(null, store.get('scratch', null) ?? (await welcome()), null);
+    load(null, await scratchText(), null);
+    offerToClearOldWelcome();
   }
 
   // --- File System Access mode (Chrome, Edge…) -------------------------------
@@ -1354,7 +1411,7 @@ ${wrap.innerHTML}
     return (async () => {
       // Ports shift when mdview restarts: the same folder matters more than
       // the same port.
-      const paired = (await ServerSource.scan(saved.token, timeoutMs)).filter((a) => a.paired);
+      const paired = (await ServerSource.scan(saved.token, timeoutMs, [saved.url])).filter((a) => a.paired);
       const pick = paired.find((a) => saved.root && a.root === saved.root)
         || paired.find((a) => a.url === saved.url) || paired[0];
       const source = pick ? await ServerSource.detect(pick.url, saved.token, timeoutMs) : null;
@@ -1402,9 +1459,10 @@ ${wrap.innerHTML}
 
   // --- Connect dialog --------------------------------------------------------
 
-  const dialog = $('#connect-dialog');
-  const dialogBody = $('#connect-body');
-  const dialogActions = $('#connect-actions');
+  const dialog = $('#dialog');
+  const dialogTitle = $('#dialog-title');
+  const dialogBody = $('#dialog-body');
+  const dialogActions = $('#dialog-actions');
 
   function dialogStep(html, actions = []) {
     dialogBody.innerHTML = html;
@@ -1416,10 +1474,11 @@ ${wrap.innerHTML}
   }
 
   async function openConnect() {
+    dialogTitle.textContent = 'Conectar con mdview';
     if (!dialog.open) dialog.showModal();
     dialogStep(`<p>Buscando <code>mdview</code> en este equipo…</p><p class="hint">${escapeHtml(PERMISSION_HINT)}</p>`);
     const saved = savedAgent();
-    const found = await ServerSource.scan(saved && saved.token, AGENT_PATIENCE_MS);
+    const found = await ServerSource.scan(saved && saved.token, AGENT_PATIENCE_MS, saved ? [saved.url] : []);
     if (!dialog.open) return;
     if (!found.length) {
       dialogStep(`<p>No encontré <code>mdview</code> corriendo.</p>
@@ -1483,7 +1542,9 @@ ${wrap.innerHTML}
       }
     };
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') submit();
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); // see askName()
+      submit();
     });
     input.focus();
   }
@@ -1502,6 +1563,143 @@ ${wrap.innerHTML}
     agentMissing = false;
     await switchSource(source, agentFile);
   }
+
+  // --- New file, Save as, empty state ------------------------------------------
+
+  // Can the current source create files? (a folder, not a single file)
+  const canCreate = () => {
+    const kind = state.source.kind;
+    return kind === 'server' || kind === 'agent' || (kind === 'fs' && state.source.isDir);
+  };
+
+  // Ask for a file name inside `dir` (relative to the root). Resolves to the
+  // new file's relative path, or null if cancelled.
+  function askName({ title, action, dir }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        dialog.removeEventListener('close', onClose);
+        resolve(value);
+      };
+      dialogTitle.textContent = title;
+      dialogStep(`<p>Nombre del archivo${dir ? ` dentro de <code>${escapeHtml(dir)}/</code>` : ''}:</p>
+        <input class="name-input" id="name-input" placeholder="nota.md" spellcheck="false" autocomplete="off">
+        <p class="error" id="name-error"></p>
+        <p class="hint">Puedes incluir subcarpetas, como <code>ideas/nota.md</code>. Si no pones extensión, se agrega <code>.md</code>.</p>`,
+      [['Cancelar', () => dialog.close()], [action, () => submit(), true]]);
+      const input = $('#name-input');
+      const error = $('#name-error');
+      const submit = () => {
+        let name = input.value.trim().replace(/^\/+/, '');
+        const parts = name.split('/');
+        if (!name || parts.some((p) => !p || p === '.' || p === '..')) {
+          error.textContent = 'Escribe un nombre válido.';
+          return;
+        }
+        if (!MD_RE.test(name)) name += '.md';
+        const rel = dir ? dir + '/' + name : name;
+        if (state.files.includes(rel)) {
+          error.textContent = `Ya existe ${rel}.`;
+          return;
+        }
+        finish(rel);
+        dialog.close();
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        // The dialog closes during this keydown; without this, the rest of
+        // the keystroke lands on whatever regains focus (the editor, or the
+        // button that opened the dialog, which would open it again).
+        e.preventDefault();
+        submit();
+      });
+      // `close` is dispatched asynchronously: ignore one that arrives after
+      // the dialog was opened again.
+      const onClose = () => {
+        if (!dialog.open) finish(null);
+      };
+      dialog.addEventListener('close', onClose);
+      if (!dialog.open) dialog.showModal();
+      input.focus();
+    });
+  }
+
+  // Create `rel` with `content` in the open folder and switch to it.
+  async function createFile(rel, content) {
+    try {
+      await state.source.write(rel, content, { baseHash: null, force: false });
+    } catch (err) {
+      const msg = err instanceof SourceConflict ? `ya existe ${rel}` : err.message;
+      showBanner('error', `No se pudo crear el archivo: ${msg}`, [['Cerrar', () => hideBanner()]], true);
+      return false;
+    }
+    if (!state.files.includes(rel)) state.files = [...state.files, rel].sort((a, b) => a.localeCompare(b));
+    return openFile(rel, undefined, { confirmed: true });
+  }
+
+  async function newFile() {
+    if (!canCreate()) return;
+    const dir = state.path ? dirname(state.path) : '';
+    const rel = await askName({ title: 'Nuevo archivo', action: 'Crear', dir });
+    if (rel && (await confirmLeave())) await createFile(rel, '');
+  }
+
+  // Turn the scratch buffer into a file, wherever that's possible here.
+  async function saveAs() {
+    if (state.path !== null || state.guide) return;
+    const content = cm.getValue();
+    const clearScratch = () => store.set('scratch', '');
+    if (canCreate()) {
+      const rel = await askName({ title: 'Guardar como…', action: 'Guardar', dir: '' });
+      if (rel && (await createFile(rel, content))) {
+        clearScratch();
+        flash('guardado');
+      }
+      return;
+    }
+    if (canUseFs && window.showSaveFilePicker) {
+      let handle;
+      try {
+        handle = await window.showSaveFilePicker({
+          id: 'mdview',
+          suggestedName: 'nota.md',
+          types: [{ description: 'Markdown', accept: { 'text/markdown': ['.md'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(content);
+        await writable.close();
+      } catch (err) {
+        if (err.name !== 'AbortError') showBanner('error', `No se pudo guardar: ${err.message}`, [['Cerrar', () => hideBanner()]], true);
+        return;
+      }
+      clearScratch();
+      await openRoot(handle, { prompt: false }); // keep editing it, live
+      return;
+    }
+    // Nowhere to write: hand it over as a download.
+    download('md');
+    flash('descargado: conecta mdview para guardar en tus archivos');
+  }
+
+  // What the preview shows over an empty scratch buffer.
+  function renderEmptyState() {
+    const empty = state.path === null && !state.guide && cm.getValue().trim() === '';
+    $('#empty-state').hidden = !empty;
+    if (!empty) return;
+    const kind = state.source.kind;
+    const actions = [];
+    if (canCreate()) actions.push(button('Nuevo archivo', () => newFile()));
+    if (kind === 'none' || kind === 'fs') actions.push(button('Conectar con mdview', () => openConnect()));
+    if (canUseFs && kind !== 'server') actions.push(button('Abrir carpeta', () => pickRoot('dir')));
+    actions.push(button('Ver la guía', () => openGuide()));
+    $('#empty-actions').replaceChildren(...actions);
+  }
+
+  $('#guide-btn').onclick = () => openGuide();
+  $('#close-file').onclick = () => closeFile();
+  $('#new-file-btn').onclick = () => newFile();
 
   // --- Boot ----------------------------------------------------------------
 
