@@ -53,7 +53,15 @@ const toPosix = (p) => p.split(path.sep).join('/');
 //  - anything else cross-site, including no-cors <img>/<a> from other
 //    pages (they send no Origin, but browsers send Sec-Fetch-Site): only
 //    with the token.
-function createServer({ root, allowedHosts, allowedOrigins = new Set(), token = null }) {
+//
+// Pairing (how the web version gets the token): it asks via /api/pair, mdview
+// shows a short code in its terminal (onPairCode), and the page trades that
+// code for the token at /api/pair/confirm. Only allowed origins may ask, and
+// only someone who sees the terminal can answer.
+const PAIR_TTL_MS = 2 * 60 * 1000;
+const PAIR_ATTEMPTS = 5;
+
+function createServer({ root, initial = null, allowedHosts, allowedOrigins = new Set(), token = null, onPairCode = () => {} }) {
   root = path.resolve(root);
   const clients = new Set();
   const dirWatchers = new Map(); // abs dir -> FSWatcher
@@ -286,8 +294,9 @@ function createServer({ root, allowedHosts, allowedOrigins = new Set(), token = 
   }
 
   // Returns null if the request may proceed, or an [status, message] refusal.
-  // Sets CORS headers for allowed cross-origin callers.
-  function checkAccess(req, res, url) {
+  // Sets CORS headers for allowed cross-origin callers. `open` endpoints
+  // (discovery and pairing) need an allowed Origin but no token.
+  function checkAccess(req, res, url, open = false) {
     const origin = req.headers.origin;
     const site = req.headers['sec-fetch-site'];
     const sameOrigin = origin ? origin === 'http://' + req.headers.host
@@ -299,12 +308,48 @@ function createServer({ root, allowedHosts, allowedOrigins = new Set(), token = 
       res.setHeader('Vary', 'Origin');
     }
     if (req.method === 'OPTIONS') return null; // preflight carries no token
+    if (open && origin) return null;
     return tokenOk(req, url) ? null : [401, 'Falta el token de mdview'];
+  }
+
+  const pairing = { code: null, expires: 0, attempts: 0 };
+
+  async function handlePair(req, res, p) {
+    if (req.method !== 'POST') return send(res, 405, { error: 'Método no permitido' });
+    if (!token) return send(res, 404, { error: 'Emparejamiento no disponible' });
+    if (p === '/api/pair') {
+      pairing.code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+      pairing.expires = Date.now() + PAIR_TTL_MS;
+      pairing.attempts = PAIR_ATTEMPTS;
+      onPairCode(pairing.code, req.headers.origin, PAIR_TTL_MS);
+      return send(res, 200, { ok: true, ttl: PAIR_TTL_MS });
+    }
+    let body;
+    try {
+      body = JSON.parse(await readBody(req, 1024));
+    } catch {
+      return send(res, 400, { error: 'JSON inválido' });
+    }
+    if (!pairing.code || Date.now() > pairing.expires) {
+      pairing.code = null;
+      return send(res, 410, { error: 'El código caducó; pide uno nuevo' });
+    }
+    const given = Buffer.from(String(body.code || '').replace(/\D/g, ''));
+    const want = Buffer.from(pairing.code);
+    if (given.length === want.length && crypto.timingSafeEqual(given, want)) {
+      pairing.code = null;
+      return send(res, 200, { token });
+    }
+    if (--pairing.attempts <= 0) {
+      pairing.code = null;
+      return send(res, 410, { error: 'Demasiados intentos; pide un código nuevo' });
+    }
+    return send(res, 403, { error: 'Código incorrecto', attempts: pairing.attempts });
   }
 
   function preflight(req, res) {
     res.writeHead(204, {
-      'Access-Control-Allow-Methods': 'GET, PUT',
+      'Access-Control-Allow-Methods': 'GET, PUT, POST',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
       // Chrome's Private Network Access: a public site calling localhost.
       'Access-Control-Allow-Private-Network': 'true',
@@ -321,7 +366,8 @@ function createServer({ root, allowedHosts, allowedOrigins = new Set(), token = 
     const url = new URL(req.url, 'http://localhost');
     const p = decodeURIComponent(url.pathname);
     if (p.startsWith('/api/') || p.startsWith('/files/')) {
-      const refused = checkAccess(req, res, url);
+      const open = p === '/api/hello' || p === '/api/pair' || p === '/api/pair/confirm';
+      const refused = checkAccess(req, res, url, open);
       if (refused) return send(res, refused[0], { error: refused[1] });
       if (req.method === 'OPTIONS') return preflight(req, res);
     }
@@ -330,8 +376,15 @@ function createServer({ root, allowedHosts, allowedOrigins = new Set(), token = 
       if (p === '/api/info') {
         const home = os.homedir();
         const display = root === home || root.startsWith(home + path.sep) ? '~' + root.slice(home.length) : root;
-        return send(res, 200, { mdview: true, root, display, name: path.basename(root) || root, files });
+        return send(res, 200, { mdview: true, root, display, name: path.basename(root) || root, initial, files });
       }
+      if (p === '/api/hello') {
+        // Discovery for the web version: enough to tell instances apart; the
+        // full path only to a paired page.
+        const paired = tokenOk(req, url);
+        return send(res, 200, { mdview: true, name: path.basename(root) || root, paired, ...(paired && { root }) });
+      }
+      if (p === '/api/pair' || p === '/api/pair/confirm') return await handlePair(req, res, p);
       if (p === '/api/file') return await handleApiFile(req, res, url);
       if (p === '/api/events') return handleEvents(req, res);
       if (p.startsWith('/vendor/')) {

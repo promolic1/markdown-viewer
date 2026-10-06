@@ -53,6 +53,7 @@
           <button data-layout="split">Dividido</button>
           <button data-layout="preview">Vista</button>
         </div>
+        <button class="pill" id="connect-btn" hidden></button>
         <button class="pill" id="theme-btn"></button>
       </div>
     </header>
@@ -119,6 +120,13 @@
       </section>
     </main>
   </div>
+
+  <dialog class="dialog" id="connect-dialog">
+    <form method="dialog" class="dialog-close"><button class="icon-btn" title="Cerrar">×</button></form>
+    <h2>Conectar con mdview</h2>
+    <div class="dialog-body" id="connect-body"></div>
+    <div class="dialog-actions" id="connect-actions"></div>
+  </dialog>
 
   <script src="vendor/codemirror.js"></script>
   <script src="vendor/cm-overlay.js"></script>

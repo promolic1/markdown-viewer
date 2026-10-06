@@ -717,19 +717,17 @@
       items.push(p);
     };
     const local = kind === 'none' || kind === 'fs';
-    const offline = local && (agentMissing || agentWaiting);
     if (local && agentWaiting) {
       note('Buscando <code>mdview</code>… ' + escapeHtml(PERMISSION_HINT));
-    } else if (offline) {
-      note('No encuentro <code>mdview</code>. Ejecútalo en tu máquina (en la carpeta que quieras) y pulsa Reintentar. '
-        + escapeHtml(PERMISSION_HINT));
+    } else if (local && agentMissing) {
+      note('No encuentro <code>mdview</code>. Ejecútalo en tu máquina, en la carpeta que quieras, y conéctalo.');
+    } else if (local && !canUseFs) {
+      note('Para abrir archivos locales, ejecuta <code>mdview</code> en tu máquina y conéctalo (o usa <b>Chrome</b> o <b>Edge</b>).');
     }
+    if (local && !agentWaiting) items.push(button('Conectar con mdview', () => openConnect()));
     if (canUseFs && kind !== 'server') {
       items.push(button('Abrir carpeta', () => pickRoot('dir')), button('Abrir archivo', () => pickRoot('file')));
-    } else if (!offline && (kind === 'none' || kind === 'fs')) {
-      note('Para abrir archivos locales ejecuta <code>mdview --web</code> en la carpeta que quieras, o usa <b>Chrome</b> o <b>Edge</b>.');
     }
-    if (offline && !agentWaiting) items.push(button('Reintentar', () => connectAgent()));
     bar.hidden = !items.length;
     bar.classList.toggle('stacked', items.some((el) => el.tagName === 'P'));
     bar.replaceChildren(...items);
@@ -1211,6 +1209,7 @@ ${wrap.innerHTML}
     els.rootPath.title = info ? info.title : '';
     connect();
     renderSidebar();
+    renderConnectButton();
   }
 
   async function loadScratch() {
@@ -1230,8 +1229,10 @@ ${wrap.innerHTML}
     useSource(source);
     const files = state.files;
     const last = store.get(recentKey(), []).find((f) => files.includes(f));
+    const initial = source.info().initial; // the file mdview was launched with
     const pick = (preferred && files.includes(preferred) && preferred)
       || last
+      || (initial && files.includes(initial) && initial)
       || (source.isDir ? files.find((f) => /^readme\.md$/i.test(f)) : files[0]);
     if (!pick || !(await openFile(pick, undefined, { confirmed: true }))) {
       await loadScratch();
@@ -1324,29 +1325,42 @@ ${wrap.innerHTML}
   window.mdview = { openHandle: (handle) => openRoot(handle, { prompt: false }) };
 
   // --- Local mdview from the web version ("agent") ---------------------------
-  // `mdview --web` opens this page with #agent=…&token=…[&file=…]. The
-  // fragment never leaves the browser; we keep the pairing for next time.
+  // The web version talks to a mdview running on this machine. It finds it by
+  // trying the ports mdview uses, and gets the token either from a
+  // `mdview --web` link (#agent=…&token=…, never sent to the server) or by
+  // pairing: mdview shows a 6-digit code in its terminal that the user types
+  // here. The token is the same for every mdview on the machine.
 
   // Browsers ask before a public site may reach this machine ("Local Network
-  // Access"); the request stays pending until the user answers. So we wait
+  // Access"); requests stay pending until the user answers. So we wait
   // generously, and say what the prompt is about.
   const AGENT_PATIENCE_MS = 120000;
   const PERMISSION_HINT = 'Si el navegador pregunta si este sitio puede acceder a apps o dispositivos de este equipo, acepta: es para hablar con mdview.';
   let agentMissing = false;
   let agentWaiting = false;
-  let agentFile = null; // file the pairing link asked for, until we connect
+  let agentFile = null; // file a `mdview --web` link asked for, until we connect
 
   function savedAgent() {
     const saved = store.get('agent', null);
-    return saved && ServerSource.isAgentUrl(saved.url) ? saved : null;
+    return saved && saved.token && ServerSource.isAgentUrl(saved.url) ? saved : null;
   }
 
-  // Resolves to a ServerSource or null, tracking the state for the sidebar.
+  // Find a paired mdview: the one we used last if it's still there, else any
+  // other (its port may have changed). Resolves to a ServerSource or null.
   function probeAgent(timeoutMs = AGENT_PATIENCE_MS) {
     const saved = savedAgent();
     if (!saved) return Promise.resolve(null);
     agentWaiting = true;
-    return ServerSource.detect(saved.url, saved.token, timeoutMs).then((source) => {
+    return (async () => {
+      // Ports shift when mdview restarts: the same folder matters more than
+      // the same port.
+      const paired = (await ServerSource.scan(saved.token, timeoutMs)).filter((a) => a.paired);
+      const pick = paired.find((a) => saved.root && a.root === saved.root)
+        || paired.find((a) => a.url === saved.url) || paired[0];
+      const source = pick ? await ServerSource.detect(pick.url, saved.token, timeoutMs) : null;
+      if (source) store.set('agent', { url: pick.url, token: saved.token, root: pick.root });
+      return source;
+    })().then((source) => {
       agentWaiting = false;
       agentMissing = !source;
       return source;
@@ -1362,17 +1376,6 @@ ${wrap.innerHTML}
     return source;
   }
 
-  async function connectAgent() {
-    renderSidebar();
-    const source = await probeAgentPatiently();
-    if (!source) {
-      renderSidebar();
-      flash('mdview no responde');
-      return;
-    }
-    await switchSource(source, agentFile);
-  }
-
   function takePairing() {
     const hash = new URLSearchParams(location.hash.slice(1));
     const agent = hash.get('agent');
@@ -1382,6 +1385,122 @@ ${wrap.innerHTML}
     if (!ServerSource.isAgentUrl(agent)) return null;
     store.set('agent', { url: agent, token });
     return { file: hash.get('file') };
+  }
+
+  // The "Conectar con mdview" button in the top bar.
+  const connectBtn = $('#connect-btn');
+  function renderConnectButton() {
+    const kind = state.source.kind;
+    connectBtn.hidden = kind === 'server';
+    connectBtn.classList.toggle('connected', kind === 'agent');
+    connectBtn.textContent = kind === 'agent' ? `mdview · ${state.rootName}` : 'Conectar con mdview';
+    connectBtn.title = kind === 'agent'
+      ? 'Conectado a mdview en ' + state.source.base + '. Clic para cambiar de instancia.'
+      : 'Usar los archivos de un mdview que corre en esta máquina';
+  }
+  connectBtn.onclick = () => openConnect();
+
+  // --- Connect dialog --------------------------------------------------------
+
+  const dialog = $('#connect-dialog');
+  const dialogBody = $('#connect-body');
+  const dialogActions = $('#connect-actions');
+
+  function dialogStep(html, actions = []) {
+    dialogBody.innerHTML = html;
+    dialogActions.replaceChildren(...actions.map(([label, fn, primary]) => {
+      const b = button(label, fn);
+      if (primary) b.classList.add('primary');
+      return b;
+    }));
+  }
+
+  async function openConnect() {
+    if (!dialog.open) dialog.showModal();
+    dialogStep(`<p>Buscando <code>mdview</code> en este equipo…</p><p class="hint">${escapeHtml(PERMISSION_HINT)}</p>`);
+    const saved = savedAgent();
+    const found = await ServerSource.scan(saved && saved.token, AGENT_PATIENCE_MS);
+    if (!dialog.open) return;
+    if (!found.length) {
+      dialogStep(`<p>No encontré <code>mdview</code> corriendo.</p>
+        <p>Abre una terminal en la carpeta que quieras ver y ejecuta <code>mdview</code>; luego pulsa Reintentar.</p>
+        <p class="hint">${escapeHtml(PERMISSION_HINT)}</p>`,
+      [['Cerrar', () => dialog.close()], ['Reintentar', () => openConnect(), true]]);
+      return;
+    }
+    if (found.length === 1) return chooseAgent(found[0]);
+    dialogStep('<p>Hay varios <code>mdview</code> corriendo. ¿Cuál quieres usar?</p><div class="instances"></div>');
+    const list = dialogBody.querySelector('.instances');
+    for (const agent of found) {
+      const b = button('', () => chooseAgent(agent));
+      b.append(document.createTextNode(agent.name));
+      const port = document.createElement('span');
+      const current = state.source.kind === 'agent' && state.source.base === agent.url;
+      port.textContent = `puerto ${new URL(agent.url).port}${current ? ' · actual' : ''}`;
+      b.append(port);
+      list.append(b);
+    }
+    dialogActions.replaceChildren(button('Cancelar', () => dialog.close()));
+  }
+
+  async function chooseAgent(agent) {
+    const saved = savedAgent();
+    if (agent.paired && saved) return finishConnect(agent.url, saved.token);
+    try {
+      await ServerSource.requestCode(agent.url);
+    } catch (err) {
+      dialogStep(`<p class="error">No se pudo pedir el código: ${escapeHtml(err.message)}</p>`,
+        [['Cerrar', () => dialog.close()], ['Reintentar', () => chooseAgent(agent), true]]);
+      return;
+    }
+    askCode(agent);
+  }
+
+  function askCode(agent, message = '') {
+    dialogStep(`<p><code>mdview</code> (${escapeHtml(agent.name)}) acaba de mostrar un código de 6 dígitos en su terminal. Escríbelo aquí:</p>
+      <input class="code-input" id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000 000" spellcheck="false">
+      <p class="error" id="pair-error">${escapeHtml(message)}</p>
+      <p class="hint">Solo hace falta una vez: después este navegador queda conectado con cualquier mdview de esta máquina.</p>`,
+    [['Pedir otro código', () => chooseAgent(agent)], ['Conectar', () => submit(), true]]);
+    const input = $('#pair-code');
+    const submit = async () => {
+      const code = input.value.replace(/\D/g, '');
+      if (code.length !== 6) {
+        $('#pair-error').textContent = 'Son 6 dígitos.';
+        return;
+      }
+      try {
+        const token = await ServerSource.confirmCode(agent.url, code);
+        await finishConnect(agent.url, token);
+      } catch (err) {
+        if (err.expired) {
+          dialogStep(`<p class="error">${escapeHtml(err.message)}.</p>`,
+            [['Cerrar', () => dialog.close()], ['Pedir otro código', () => chooseAgent(agent), true]]);
+        } else {
+          $('#pair-error').textContent = err.attempts ? `${err.message} (quedan ${err.attempts} intentos)` : err.message;
+          input.select();
+        }
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') submit();
+    });
+    input.focus();
+  }
+
+  async function finishConnect(url, token) {
+    store.set('agent', { url, token });
+    dialogStep('<p>Conectando…</p>');
+    const source = await ServerSource.detect(url, token, AGENT_PATIENCE_MS);
+    if (source) store.set('agent', { url, token, root: source._info.root });
+    if (!source) {
+      dialogStep('<p class="error">mdview dejó de responder.</p>',
+        [['Cerrar', () => dialog.close()], ['Reintentar', () => openConnect(), true]]);
+      return;
+    }
+    dialog.close();
+    agentMissing = false;
+    await switchSource(source, agentFile);
   }
 
   // --- Boot ----------------------------------------------------------------
@@ -1411,7 +1530,8 @@ ${wrap.innerHTML}
     useSource(server || new NullSource());
 
     // No file in the URL (e.g. a bookmark): reopen the last one of this folder.
-    const target = file || (server && store.get(recentKey(), []).find((f) => state.files.includes(f)));
+    const target = file || (server && (store.get(recentKey(), []).find((f) => state.files.includes(f))
+      || (server.info().initial && state.files.includes(server.info().initial) && server.info().initial)));
     if (!(server && target && (await openFile(target, location.hash || undefined, { confirmed: true })))) {
       await loadScratch();
       if (server && !target && state.files.length && ui.panel == null) setPanel('files');

@@ -30,16 +30,21 @@ node bin/mdview.js --help
 
 ## Web + `mdview` local (cualquier navegador)
 
+Con `mdview` corriendo, la versión publicada tiene un botón **Conectar con
+mdview** (arriba a la derecha). La página busca `mdview` en los puertos
+4747–4766 (deja elegir si hay varios) y, la primera vez, pide el código de 6
+dígitos que `mdview` muestra en su terminal: lo cambia por el token, que es el
+mismo para todos los `mdview` de la máquina, así que se empareja una sola vez.
+Después se reconecta sola al cargar, prefiriendo la misma carpeta aunque
+`mdview` haya cambiado de puerto, y abre el archivo con el que se lanzó.
+
 ```sh
-mdview --web notas.md     # abre la versión publicada, conectada a este mdview
+mdview --web notas.md     # atajo: abre la versión publicada ya conectada
 ```
 
 Un mismo proceso sirve la página local y atiende a la publicada; no hay un
-segundo servidor. `--web` abre la web con `#agent=…&token=…`: lo que va tras
-el `#` no sale del navegador, así que Cloud Run no ve ni el token ni los
-nombres de archivo. La página guarda el emparejamiento y la próxima vez
-encuentra sola a `mdview` mientras esté corriendo (con o sin `--web`); si no
-responde, la barra lateral lo dice y ofrece «Reintentar».
+segundo servidor. `--web` lleva el token tras el `#` de la URL, que no sale
+del navegador: Cloud Run no ve ni el token ni los nombres de archivo.
 
 Seguridad del servidor:
 - el token es persistente, se guarda en `~/.config/mdview/token` (`%APPDATA%`
@@ -48,6 +53,8 @@ Seguridad del servidor:
   CORS, y siempre con el token;
 - cualquier petición de otro sitio, incluidas las de `<img>` que no mandan
   `Origin`, se detecta con `Sec-Fetch-Site` y exige el token;
+- el código de emparejamiento caduca en 2 min y admite 5 intentos; solo lo
+  piden los orígenes permitidos y solo lo ve quien ve la terminal;
 - la página solo acepta emparejarse con direcciones de loopback.
 
 ## Web sola (Chrome/Edge)

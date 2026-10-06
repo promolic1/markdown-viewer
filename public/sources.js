@@ -50,6 +50,52 @@ class ServerSource {
     return typeof url === 'string' && AGENT_RE.test(url);
   }
 
+  // Ports mdview tries, in order, when the default one is taken.
+  static agentUrls() {
+    return Array.from({ length: 20 }, (_, i) => `http://127.0.0.1:${4747 + i}/`);
+  }
+
+  // Every mdview running on this machine: [{ url, name, paired, root? }].
+  static async scan(token, timeoutMs) {
+    const found = await Promise.all(ServerSource.agentUrls().map(async (url) => {
+      try {
+        const res = await fetch(url + 'api/hello', {
+          cache: 'no-store',
+          headers: token ? { Authorization: 'Bearer ' + token } : {},
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const hello = res.ok ? await res.json() : null;
+        return hello && hello.mdview ? { url, name: hello.name, paired: hello.paired, root: hello.root } : null;
+      } catch {
+        return null;
+      }
+    }));
+    return found.filter(Boolean);
+  }
+
+  // Ask mdview to show a pairing code in its terminal.
+  static async requestCode(url) {
+    const res = await fetch(url + 'api/pair', { method: 'POST' });
+    if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+  }
+
+  // Trade the code for the token.
+  static async confirmCode(url, code) {
+    const res = await fetch(url + 'api/pair/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const err = new Error(data.error || res.statusText);
+      err.expired = res.status === 410;
+      err.attempts = data.attempts;
+      throw err;
+    }
+    return data.token;
+  }
+
   // Resolves to a ServerSource if mdview answers at `base` (default: the
   // server that served this page).
   static async detect(base = '', token = null, timeoutMs = 4000) {
@@ -88,6 +134,7 @@ class ServerSource {
       display: agent ? `${i.display} · mdview local` : i.display,
       title: agent ? `${i.root} (vía mdview en ${this.base})` : i.root,
       name: i.name,
+      initial: i.initial,
       files: i.files,
     };
   }

@@ -36,9 +36,10 @@ Opciones:
   -n, --no-open         No abrir el navegador
   -h, --help            Muestra esta ayuda
 
-La versión web se conecta con un token que se guarda en
-${configDir()}/token. Basta con abrirla una vez con --web: después
-encuentra sola a mdview mientras esté corriendo.
+La versión web se conecta desde su botón «Conectar con mdview»: la primera
+vez pide el código de 6 dígitos que mdview muestra aquí, en la terminal. El
+token resultante se guarda en ${configDir()}/token y sirve para
+cualquier mdview de esta máquina. --web abre la web ya conectada.
 `;
 
 function configDir() {
@@ -169,7 +170,11 @@ async function main() {
   const webUrl = opts.webUrl.replace(/\/*$/, '/');
   const allowedOrigins = new Set([...KNOWN_WEB_ORIGINS, originOf(webUrl), ...opts.origins]);
   const token = loadToken();
-  const app = createServer({ root, allowedHosts, allowedOrigins, token });
+  const onPairCode = (code, origin, ttl) => {
+    const shown = code.slice(0, 3) + ' ' + code.slice(3);
+    console.log(`\n  Código para conectar ${origin}:  ${shown}  (caduca en ${Math.round(ttl / 60000)} min)\n`);
+  };
+  const app = createServer({ root, initial, allowedHosts, allowedOrigins, token, onPairCode });
   await app.start();
 
   const port = await listen(app.server, opts.port, opts.host);
