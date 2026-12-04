@@ -40,11 +40,13 @@
     sync: store.get('sync', true),
     follow: store.get('follow', true),
     autosave: store.get('autosave', false),
+    all: store.get('all', false), // list every file, not just Markdown
   };
 
   // --- File state ----------------------------------------------------------
 
   const { SourceConflict, ServerSource, NullSource, FsSource } = MdSources;
+  MdSources.view.all = ui.all;
   const canUseFs = FsSource.supported();
 
   const state = {
@@ -52,15 +54,20 @@
     rootKey: '', // identifies the open folder, for per-folder recents
     rootName: '',
     files: [],
+    truncated: false, // there were too many files to list them all
     path: null, // null → scratch buffer (lives in localStorage), or the guide
     guide: false, // showing the read-only guide instead of the scratch buffer
+    raw: false, // a text file that isn't Markdown: shown as is, read-only
     diskHash: null, // hash of the version on disk we are based on
     diskContent: '', // that version's text; dirty = editor differs from it
     exists: true,
     banner: null,
   };
 
-  const isDirty = () => state.path !== null && cm.getValue() !== state.diskContent;
+  const isDirty = () => state.path !== null && !state.raw && cm.getValue() !== state.diskContent;
+
+  // There is nothing to preview in a raw file: one pane is enough.
+  const layout = () => (state.raw ? 'preview' : ui.layout);
 
   // --- DOM -----------------------------------------------------------------
 
@@ -182,6 +189,21 @@
       + md.render('\n'.repeat(lines) + src.slice(fm[0].length));
   }
 
+  // A text file that isn't Markdown, highlighted if we know the language.
+  const MAX_HIGHLIGHT = 300000; // characters; beyond this it gets slow
+  function renderRaw(src) {
+    const name = basename(state.path).toLowerCase();
+    const lang = name.slice(name.lastIndexOf('.') + 1); // whole name if no dot: "makefile"
+    let html = null;
+    if (src.length <= MAX_HIGHLIGHT && hljs.getLanguage(lang)) {
+      try {
+        html = hljs.highlight(src, { language: lang, ignoreIllegals: true }).value;
+      } catch {}
+    }
+    // The parser drops a newline right after <pre>, not one after <code>.
+    return `<pre class="raw-file"><code>${html ?? escapeHtml(src)}</code></pre>`;
+  }
+
   // Resolve a relative link/image reference against the open file's folder.
   function localRef(ref) {
     if (!ref || /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('//')) return null;
@@ -295,21 +317,26 @@
     const src = cm.getValue();
     let html;
     try {
-      html = DOMPurify.sanitize(renderMarkdown(src), PURIFY);
+      html = state.raw ? renderRaw(src) : DOMPurify.sanitize(renderMarkdown(src), PURIFY);
     } catch (err) {
       html = `<pre>${escapeHtml(String(err && err.stack || err))}</pre>`;
     }
+    // Following a log: if we were at the end, stay at the end.
+    const follow = state.raw && highlightNext && ui.follow
+      && previewScroll.scrollTop + previewScroll.clientHeight >= previewScroll.scrollHeight - 30;
     const changed = patchPreview(html);
+    if (follow) previewScroll.scrollTop = previewScroll.scrollHeight;
     renderEmptyState();
     lineMapDirty = true;
     updateStats(src);
 
     const highlight = highlightNext;
     highlightNext = false;
+    if (state.raw) return;
     if (highlight && changed.length) {
       for (const el of changed) el.classList.add('just-changed');
       if (ui.follow) reveal(changed[0]);
-    } else if (ui.sync && ui.layout === 'split') {
+    } else if (ui.sync && layout() === 'split') {
       editorToPreview();
     }
   }
@@ -325,6 +352,11 @@
   }
 
   function updateStats(src) {
+    if (state.raw) {
+      const lines = src ? src.split('\n').length - (src.endsWith('\n') ? 1 : 0) : 0;
+      els.stats.textContent = `${lines.toLocaleString()} ${lines === 1 ? 'línea' : 'líneas'} · solo lectura`;
+      return;
+    }
     const words = (src.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) || []).length;
     els.stats.textContent = words
       ? `${words.toLocaleString()} palabras · ${Math.max(1, Math.round(words / 220))} min`
@@ -391,8 +423,9 @@
 
   // --- Editor --------------------------------------------------------------
 
+  const GFM_MODE = { name: 'gfm', highlightFormatting: true, fencedCodeBlockHighlighting: false };
   const cm = CodeMirror($('#editor-host'), {
-    mode: { name: 'gfm', highlightFormatting: true, fencedCodeBlockHighlighting: false },
+    mode: GFM_MODE,
     lineNumbers: true,
     lineWrapping: true,
     indentUnit: 2,
@@ -432,7 +465,7 @@
       ignoreEditorScroll = false;
       return;
     }
-    if (ui.sync && ui.layout === 'split') editorToPreview();
+    if (ui.sync && layout() === 'split') editorToPreview();
   });
 
   previewScroll.addEventListener('scroll', () => {
@@ -440,7 +473,7 @@
       ignorePreviewScroll = false;
       return;
     }
-    if (ui.sync && ui.layout === 'split') previewToEditor();
+    if (ui.sync && layout() === 'split') previewToEditor();
   }, { passive: true });
 
   new ResizeObserver(() => cm.refresh()).observe($('#editor-host'));
@@ -476,6 +509,8 @@
       : state.guide ? 'guía (solo lectura)' : 'borrador';
     els.filename.title = file ? state.path : state.guide ? 'Documento de ayuda' : 'Guardado en el navegador';
     $('#close-file').hidden = scratch;
+    $('#close-raw').hidden = !state.raw;
+    $('#preview-title').textContent = state.raw ? state.path : 'Vista previa';
     // Files: Guardar + Recargar. Scratch: Guardar como… The guide: neither.
     els.save.hidden = state.guide;
     els.save.textContent = scratch ? 'Guardar como…' : 'Guardar';
@@ -538,14 +573,19 @@
     return confirm(`«${state.path}» tiene cambios sin guardar. ¿Descartarlos?`);
   }
 
-  function load(path, content, hash, { guide = false } = {}) {
+  function load(path, content, hash, { guide = false, raw = false } = {}) {
     // Flush a pending scratch save before the buffer is replaced.
     if (scratchTimer && state.path === null && !state.guide) store.set('scratch', cm.getValue());
     clearTimeout(scratchTimer);
     scratchTimer = 0;
     state.path = path;
     state.guide = guide;
-    cm.setOption('readOnly', guide);
+    if (raw !== state.raw) {
+      state.raw = raw;
+      cm.setOption('mode', raw ? null : GFM_MODE);
+      applyLayout();
+    }
+    cm.setOption('readOnly', guide || raw);
     state.exists = content !== null;
     state.diskContent = content ?? '';
     state.diskHash = hash;
@@ -553,6 +593,7 @@
     hideBanner('conflict');
     hideBanner('deleted');
     if (path !== null || guide) hideBanner('welcome');
+    if (path !== null) hideBanner('error');
     els.flash.classList.remove('show');
     els.flash.textContent = '';
     preview.textContent = '';
@@ -576,7 +617,7 @@
       return false;
     }
     if (rel !== state.path || confirmed) {
-      load(rel, data.content, data.hash);
+      load(rel, data.content, data.hash, { raw: Boolean(data.readOnly) });
       pushRecent(rel);
     }
     if (hash) scrollToAnchor(hash);
@@ -628,15 +669,19 @@
   }
 
   // Server says the file on disk is now (content, hash). Decide what to do.
-  function onDisk({ path, content, hash, deleted }) {
+  function onDisk({ path, content, hash, deleted, unreadable }) {
     if (path !== state.path) return;
+    if (unreadable) {
+      showBanner('deleted', `«${path}» cambió en disco y ya no se puede mostrar: ${unreadable}. Aquí sigue la versión anterior.`);
+      return;
+    }
     if (deleted || content === null) {
       if (!state.exists) return;
       state.exists = false;
       state.diskHash = null;
       state.diskContent = '';
       updateChrome();
-      showBanner('deleted', `«${path}» se eliminó del disco. Su contenido sigue aquí.`, [
+      showBanner('deleted', `«${path}» se eliminó del disco. Su contenido sigue aquí.`, state.raw ? [] : [
         ['Volver a crearlo', () => save({ force: true })],
       ]);
       return;
@@ -684,7 +729,7 @@
 
   let saving = null;
   async function save({ force = false } = {}) {
-    if (state.path === null) return;
+    if (state.path === null || state.raw) return;
     clearTimeout(autosaveTimer);
     while (saving) await saving;
     const content = cm.getValue();
@@ -728,8 +773,9 @@
 
   function connect() {
     state.source.watch({
-      tree(files) {
+      tree(files, truncated) {
         state.files = files;
+        state.truncated = Boolean(truncated);
         renderSidebar();
       },
       file: onDisk,
@@ -743,6 +789,8 @@
   // --- Sidebar -------------------------------------------------------------
 
   const recentKey = () => 'recent:' + state.rootKey;
+  const allFiles = $('#all-files');
+  const allFilesBox = allFiles.querySelector('input');
   let kbdIndex = 0;
   let visible = [];
 
@@ -849,13 +897,18 @@
     sidebar.hidden = !panel;
     for (const b of $$('.rail-btn[data-panel]')) b.classList.toggle('active', b.dataset.panel === panel);
     $('#new-file-btn').hidden = !canCreate();
+    allFiles.hidden = panel !== 'files' || !canCreate(); // i.e. there's a folder
     if (!panel) return;
     renderSourceBar();
 
     const q = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     let list = panel === 'files' ? state.files : store.get(recentKey(), []);
     if (q.length) list = list.filter((p) => q.every((term) => p.toLowerCase().includes(term)));
-    els.sidebarTitle.textContent = panel === 'files' ? `Archivos (${state.files.length})` : 'Recientes';
+    els.sidebarTitle.textContent = panel === 'files' ? `Archivos (${state.files.length}${state.truncated ? '+' : ''})` : 'Recientes';
+
+    // A short filter can match thousands of files, and would list them all.
+    const matches = list.length;
+    if (q.length) list = list.slice(0, 500);
 
     const frag = document.createDocumentFragment();
     visible = []; // files in display order, for keyboard navigation
@@ -867,6 +920,7 @@
       if (depth === undefined) b.classList.add('flat');
       else b.style.setProperty('--depth', depth);
       if (p === state.path) b.classList.add('current');
+      if (!MD_RE.test(p)) b.classList.add('other');
       if (q.length && visible.length === kbdIndex) b.classList.add('kbd');
       b.onclick = () => openFile(p);
       visible.push(p);
@@ -893,9 +947,13 @@
       e.textContent = q.length ? 'Sin coincidencias'
         : panel === 'recent' ? 'Nada todavía'
         : state.source.kind === 'none' ? (canUseFs ? 'Abre una carpeta para ver sus archivos .md' : 'No hay archivos abiertos')
-        : 'No hay archivos .md aquí';
+        : ui.all ? 'No hay archivos aquí' : 'No hay archivos .md aquí';
       frag.append(e);
     }
+    const notes = [];
+    if (matches > list.length) notes.push(`…y ${(matches - list.length).toLocaleString()} más: afina el filtro.`);
+    if (panel === 'files' && state.truncated) notes.push('Hay demasiados archivos: la lista no los incluye todos.');
+    for (const text of notes) frag.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: text }));
     // Folders/files opened before through the browser, to reopen in one click.
     const roots = panel === 'recent' && state.source.kind !== 'server'
       ? fsRoots.filter((h) => q.every((term) => h.name.toLowerCase().includes(term)))
@@ -928,6 +986,12 @@
     b.onclick = () => setPanel(ui.panel === b.dataset.panel ? null : b.dataset.panel);
   }
   $('#sidebar-close').onclick = () => setPanel(null);
+  allFilesBox.checked = ui.all;
+  allFilesBox.onchange = () => {
+    ui.all = MdSources.view.all = allFilesBox.checked;
+    store.set('all', ui.all);
+    state.source.refresh();
+  };
   $('#scratch-btn').onclick = () => openScratch();
 
   filter.addEventListener('input', () => {
@@ -1155,8 +1219,17 @@ ${wrap.innerHTML}
   els.sync.onchange = () => {
     ui.sync = els.sync.checked;
     store.set('sync', ui.sync);
-    if (ui.sync) editorToPreview();
+    if (ui.sync && layout() === 'split') editorToPreview();
   };
+
+  function applyLayout() {
+    panes.dataset.layout = layout();
+    for (const b of $$('#layout-seg button')) {
+      b.classList.toggle('active', b.dataset.layout === layout());
+      b.disabled = state.raw;
+      b.title = state.raw ? 'Solo para archivos Markdown' : '';
+    }
+  }
 
   function applyUi() {
     document.documentElement.dataset.theme = ui.theme;
@@ -1167,11 +1240,10 @@ ${wrap.innerHTML}
     $('#hljs-light').disabled = dark;
     els.theme.textContent = dark ? '🌙 Oscuro' : '☀️ Claro';
 
-    panes.dataset.layout = ui.layout;
+    applyLayout();
     panes.style.setProperty('--split', ui.split + '%');
     previewScroll.dataset.width = ui.width;
     preview.className = ui.style === 'github' ? 'markdown-body' : 'plain';
-    for (const b of $$('#layout-seg button')) b.classList.toggle('active', b.dataset.layout === ui.layout);
     for (const b of $$('#width-seg button')) b.classList.toggle('active', b.dataset.width === ui.width);
     for (const b of $$('#style-seg button')) b.classList.toggle('active', b.dataset.style === ui.style);
     els.sync.checked = ui.sync;
@@ -1184,7 +1256,7 @@ ${wrap.innerHTML}
     store.set(key, value);
     applyUi();
     if (key === 'layout') cm.refresh();
-    if (ui.sync && ui.layout === 'split') requestAnimationFrame(editorToPreview);
+    if (ui.sync && layout() === 'split') requestAnimationFrame(editorToPreview);
   }
 
   els.theme.onclick = () => setUi('theme', ui.theme === 'dark' ? 'light' : 'dark');
@@ -1236,6 +1308,7 @@ ${wrap.innerHTML}
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       if (state.guide) flash('la guía es de solo lectura');
+      else if (state.raw) return;
       else if (state.path === null) saveAs();
       else save();
     } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
@@ -1259,6 +1332,7 @@ ${wrap.innerHTML}
     state.rootKey = info ? info.key : '';
     state.rootName = info ? info.name : '';
     state.files = info ? info.files : [];
+    state.truncated = Boolean(info && info.truncated);
     els.brandSub.textContent = info ? info.display : 'Vista previa en vivo de archivos locales';
     els.brandSub.title = info ? info.title : '';
     els.rootPath.replaceChildren(Object.assign(document.createElement('span'), { textContent: info ? info.display : '' }));
@@ -1699,6 +1773,7 @@ ${wrap.innerHTML}
 
   $('#guide-btn').onclick = () => openGuide();
   $('#close-file').onclick = () => closeFile();
+  $('#close-raw').onclick = () => closeFile();
   $('#new-file-btn').onclick = () => newFile();
 
   // --- Boot ----------------------------------------------------------------

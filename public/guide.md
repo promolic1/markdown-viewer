@@ -15,7 +15,7 @@ Cualquier cambio en disco (vim, VS Code, un script…) aparece aquí al instante
 - **Versión publicada, cualquier navegador:** con `mdview` corriendo, pulsa **Conectar con mdview** (arriba a la derecha). La primera vez te pide el código que `mdview` muestra en su terminal.
 - **Chrome o Edge, sin instalar nada:** abre una carpeta o un archivo desde la barra lateral, o arrástralo a la página.
 
-Con una carpeta abierta puedes crear archivos con **+** en la barra lateral.
+Con una carpeta abierta puedes crear archivos con **+** en la barra lateral, y ver también los que no son Markdown (en solo lectura) con **Mostrar todos los archivos**.
 
 # Chuleta de Markdown
 

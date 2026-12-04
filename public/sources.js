@@ -5,14 +5,17 @@
 // browser's File System Access API, or nothing at all (scratch only).
 //
 //   kind                       'server' | 'fs' | 'none'
-//   info()                  →  { key, display, name, files } | null
-//   read(rel)               →  { content: string|null (null = missing), hash }
+//   info()                  →  { key, display, name, files, truncated } | null
+//   read(rel)               →  { content: string|null (null = missing), hash, readOnly };
+//                              throws if the file isn't text
 //   write(rel, content, { baseHash, force })
 //                           →  { hash }; throws SourceConflict if the file on
 //                              disk is no longer the version `baseHash` names
 //   watch({ tree, file, status })
-//                              tree(files) · file({ path, content, hash, deleted })
+//                              tree(files, truncated)
+//                              · file({ path, content, hash, deleted, unreadable })
 //                              · status(online, message)
+//   refresh()                  list again, after changing `view.all`
 //   setActive(rel)             the file the user is looking at
 //   assetUrl(rel, { load })  →  URL for a local image/attachment, or null if not
 //                              (yet) available; with load (default) the source
@@ -27,6 +30,10 @@ class SourceConflict extends Error {
     this.hash = hash;
   }
 }
+
+// What the file list includes: Markdown only, or every file. Shared by all
+// sources; call source.refresh() after changing it.
+const view = { all: false };
 
 const encodePath = (rel) => rel.split('/').map(encodeURIComponent).join('/');
 
@@ -102,7 +109,7 @@ class ServerSource {
   // server that served this page).
   static async detect(base = '', token = null, timeoutMs = 4000) {
     try {
-      const res = await fetch(base + 'api/info', {
+      const res = await fetch(base + 'api/info' + (view.all ? '?all=1' : ''), {
         cache: 'no-store',
         headers: token ? { Authorization: 'Bearer ' + token } : {},
         signal: AbortSignal.timeout(timeoutMs),
@@ -138,6 +145,7 @@ class ServerSource {
       name: i.name,
       initial: i.initial,
       files: i.files,
+      truncated: i.truncated,
     };
   }
 
@@ -161,9 +169,10 @@ class ServerSource {
     return data;
   }
 
-  watch({ tree, file, status }) {
-    const es = new EventSource(this._url('api/events'));
-    let lost = false;
+  watch(cb, lost = false) {
+    const { tree, file, status } = cb;
+    this.cb = cb;
+    const es = new EventSource(this._url('api/events' + (view.all ? '?all=1' : '')));
     es.onopen = () => {
       status(true, 'Conectado: los cambios en disco se aplican al instante');
       // Changes may have happened while we were disconnected.
@@ -178,9 +187,18 @@ class ServerSource {
       lost = true;
       status(false, 'Sin conexión con mdview (¿se cerró el servidor?). Reintentando…');
     };
-    es.addEventListener('tree', (e) => tree(JSON.parse(e.data).files));
+    es.addEventListener('tree', (e) => {
+      const data = JSON.parse(e.data);
+      tree(data.files, data.truncated);
+    });
     es.addEventListener('file', (e) => file(JSON.parse(e.data)));
     this.es = es;
+  }
+
+  // The server sends the list when the event stream opens.
+  refresh() {
+    this.close();
+    this.watch(this.cb, true);
   }
 
   close() {
@@ -224,6 +242,8 @@ class NullSource {
     status(null, 'Sin archivos locales: solo el borrador del navegador');
   }
 
+  refresh() {}
+
   setActive() {}
 
   assetUrl() {
@@ -245,6 +265,9 @@ class NullSource {
 const MD_RE = /\.(md|markdown|mdown|mkd|mkdn|mdx)$/i;
 const IGNORED_DIRS = new Set(['node_modules', '__pycache__', 'venv', 'dist', 'build', 'target', 'vendor']);
 const MAX_DIRS = 3000;
+const MAX_ALL_FILES = 20000; // "show all files" list; Markdown is never cut
+const MAX_TEXT_BYTES = 5 * 1024 * 1024;
+const SNIFF_BYTES = 8192;
 const FILE_POLL_MS = 500;
 const TREE_POLL_MS = 4000;
 
@@ -275,6 +298,35 @@ const idb = {
 async function sha1(buf) {
   const digest = await crypto.subtle.digest('SHA-1', buf);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Text or binary? Same rules as decodeText() in src/server.js, where they are
+// explained. Returns { content, utf8 }, or null for binary.
+function decodeText(bytes) {
+  const as = (enc) => ({ content: new TextDecoder(enc).decode(bytes), utf8: false });
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return as('utf-16le');
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return as('utf-16be');
+  if (bytes.subarray(0, SNIFF_BYTES).includes(0)) return null;
+  try {
+    return { content: new TextDecoder('utf-8', { fatal: true }).decode(bytes), utf8: true };
+  } catch {
+    return bytes.includes(0) ? null : as('windows-1252');
+  }
+}
+
+class Unreadable extends Error {}
+
+// Contents of a File that isn't Markdown; throws Unreadable if it isn't text.
+async function readText(file) {
+  const bytes = async (blob) => new Uint8Array(await blob.arrayBuffer());
+  if (!decodeText(await bytes(file.slice(0, SNIFF_BYTES)))) throw new Unreadable('no es un archivo de texto');
+  if (file.size > MAX_TEXT_BYTES) {
+    throw new Unreadable(`es demasiado grande (${(file.size / 1048576).toFixed(1)} MB; el máximo es ${MAX_TEXT_BYTES / 1048576} MB)`);
+  }
+  const buf = await file.arrayBuffer();
+  const text = decodeText(new Uint8Array(buf));
+  if (!text) throw new Unreadable('no es un archivo de texto');
+  return { ...text, hash: await sha1(buf) };
 }
 
 const isNotFound = (err) => err && (err.name === 'NotFoundError' || err.name === 'TypeMismatchError');
@@ -335,6 +387,7 @@ class FsSource {
     this.root = root;
     this.isDir = root.kind === 'directory';
     this.files = [];
+    this.truncated = false;
     this.known = new Map(); // rel → { lastModified, size, hash } of what we last saw
     this.assets = new Map(); // rel → { url, lastModified, size } | { pending } | { missing }
     this.onAsset = () => {};
@@ -366,6 +419,7 @@ class FsSource {
       title: 'Abierto directamente desde el navegador (File System Access API)',
       name: this.root.name,
       files: this.files,
+      truncated: this.truncated,
     };
   }
 
@@ -374,7 +428,10 @@ class FsSource {
       this.files = [this.root.name];
       return this.files;
     }
+    const { all } = view;
     const found = [];
+    let others = 0;
+    let cut = false;
     let dirs = 0;
     const walk = async (dir, prefix) => {
       if (++dirs > MAX_DIRS) return;
@@ -384,12 +441,21 @@ class FsSource {
           if (!name.startsWith('.') && !IGNORED_DIRS.has(name)) subdirs.push(walk(handle, prefix + name + '/'));
         } else if (MD_RE.test(name)) {
           found.push(prefix + name);
+        } else if (all) {
+          if (others < MAX_ALL_FILES) {
+            others++;
+            found.push(prefix + name);
+          } else {
+            cut = true;
+          }
         }
       }
       await Promise.all(subdirs);
     };
     await walk(this.root, '');
-    this.files = found.sort((a, b) => a.localeCompare(b));
+    if (all !== view.all) return this.scan(); // toggled meanwhile
+    this.truncated = cut;
+    this.files = found.sort(new Intl.Collator().compare);
     return this.files;
   }
 
@@ -407,6 +473,17 @@ class FsSource {
     return dir.getFileHandle(parts[parts.length - 1], { create });
   }
 
+  // Other text files in a folder are only shown. One the user picked by itself
+  // is editable, unless saving it as UTF-8 would change its encoding.
+  async _decode(rel, file) {
+    if (MD_RE.test(rel)) {
+      const buf = await file.arrayBuffer();
+      return { content: new TextDecoder().decode(buf), hash: await sha1(buf), readOnly: false };
+    }
+    const { content, hash, utf8 } = await readText(file);
+    return { content, hash, readOnly: this.isDir || !utf8 };
+  }
+
   async _read(rel) {
     let file;
     try {
@@ -416,16 +493,15 @@ class FsSource {
       this.known.delete(rel);
       return { content: null, hash: null, file: null };
     }
-    const buf = await file.arrayBuffer();
-    const hash = await sha1(buf);
+    const { content, hash, readOnly } = await this._decode(rel, file);
     this.known.set(rel, { lastModified: file.lastModified, size: file.size, hash });
-    return { content: new TextDecoder().decode(buf), hash, file };
+    return { content, hash, file, readOnly };
   }
 
   read(rel) {
     return this.exclusive(async () => {
-      const { content, hash } = await this._read(rel);
-      return { content, hash };
+      const { content, hash, readOnly } = await this._read(rel);
+      return { content, hash, readOnly };
     });
   }
 
@@ -444,7 +520,7 @@ class FsSource {
       this.known.set(rel, { lastModified: file.lastModified, size: file.size, hash });
       if (!this.files.includes(rel)) {
         this.files = [...this.files, rel].sort((a, b) => a.localeCompare(b));
-        this.cb && this.cb.tree(this.files);
+        this.cb && this.cb.tree(this.files, this.truncated);
       }
       return { hash };
     });
@@ -498,12 +574,25 @@ class FsSource {
       this.misses = 0;
       const seen = this.known.get(rel);
       if (seen && seen.lastModified === file.lastModified && seen.size === file.size) return;
-      const buf = await file.arrayBuffer();
-      const hash = await sha1(buf);
-      this.known.set(rel, { lastModified: file.lastModified, size: file.size, hash });
-      if (seen && seen.hash === hash) return;
-      this.cb.file({ path: rel, content: new TextDecoder().decode(buf), hash });
+      const stat = { lastModified: file.lastModified, size: file.size };
+      let data;
+      try {
+        data = await this._decode(rel, file);
+      } catch (err) {
+        if (!(err instanceof Unreadable)) throw err;
+        this.known.set(rel, { ...stat, hash: null });
+        this.cb.file({ path: rel, unreadable: err.message });
+        return;
+      }
+      this.known.set(rel, { ...stat, hash: data.hash });
+      if (seen && seen.hash === data.hash) return;
+      this.cb.file({ path: rel, content: data.content, hash: data.hash });
     });
+  }
+
+  async refresh() {
+    await this.scan();
+    if (this.cb) this.cb.tree(this.files, this.truncated);
   }
 
   async pollTree() {
@@ -511,7 +600,7 @@ class FsSource {
     if (this.isDir) {
       const before = this.files.join('\n');
       await this.scan();
-      if (this.files.join('\n') !== before) this.cb.tree(this.files);
+      if (this.files.join('\n') !== before) this.cb.tree(this.files, this.truncated);
     }
     // Images that changed on disk, or that were missing and now exist.
     let changed = false;
@@ -580,4 +669,4 @@ class FsSource {
   }
 }
 
-window.MdSources = { SourceConflict, ServerSource, NullSource, FsSource, encodePath };
+window.MdSources = { view, SourceConflict, ServerSource, NullSource, FsSource, encodePath };

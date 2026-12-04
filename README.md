@@ -92,6 +92,13 @@ Publicado en https://markdown-viewer-536609787755.us-central1.run.app
   solo en el navegador (uno por navegador). «Guardar como…» (o Ctrl+S) lo
   convierte en archivo: en la carpeta conectada si la hay, con el diálogo
   «Guardar como» del sistema en Chrome/Edge, o como descarga si no hay nada.
+- **Otros archivos:** «Mostrar todos los archivos» (barra lateral) lista también
+  los que no son Markdown. Se abren en solo lectura, con resaltado si se conoce
+  el lenguaje y con los cambios en disco en vivo. No se adivina por extensión ni
+  se lee nada al listar: al abrir uno se miran sus primeros 8 KB y, si hay un
+  byte nulo, es binario y no se muestra (como hacen git y grep). Máximo 5 MB.
+  Las carpetas ocultas y las de dependencias o compilación (`node_modules`,
+  `dist`, `build`…) siguen sin listarse.
 - **Guía:** documento de ayuda de solo lectura (botón ? de la barra izquierda).
 - **Archivos:** × junto al nombre lo cierra y vuelve al borrador; + en la
   barra lateral crea uno nuevo en la carpeta del archivo actual (cuando hay

@@ -40,6 +40,9 @@
     </div>
     <div class="source-bar" id="source-bar" hidden></div>
     <input class="filter" id="filter" type="search" placeholder="Filtrar…" autocomplete="off" spellcheck="false">
+    <label class="check all-files" id="all-files" title="Los que no son Markdown se abren en solo lectura, si son texto" hidden>
+      <input type="checkbox"> Mostrar todos los archivos
+    </label>
     <div class="sidebar-list" id="sidebar-list"></div>
     <div class="sidebar-foot" id="root-path"></div>
   </aside>
@@ -106,7 +109,8 @@
         <div class="pane-head">
           <div class="pane-title">
             <span class="dot dot-cyan"></span>
-            <span>Vista previa</span>
+            <span id="preview-title">Vista previa</span>
+            <button class="close-file" id="close-raw" title="Cerrar (volver al borrador)" hidden>×</button>
             <span class="stats" id="stats"></span>
           </div>
           <div class="pane-tools">

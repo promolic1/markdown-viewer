@@ -189,6 +189,8 @@ body.dropping .panes { outline: 2px dashed var(--accent); outline-offset: -6px; 
   outline: none;
 }
 .filter:focus { border-color: var(--accent); }
+.all-files { margin: 0 12px 8px; }
+.all-files[hidden] { display: none; }
 .sidebar-list {
   flex: 1;
   overflow: auto;
@@ -234,6 +236,7 @@ body.dropping .panes { outline: 2px dashed var(--accent); outline-offset: -6px; 
 .tree-file.current { color: var(--accent); background: var(--accent-soft); }
 .tree-file .sub { color: var(--faint); font-size: 11px; margin-left: 6px; }
 .tree-file.flat { padding-left: 8px; }
+.tree-file.other:not(.current) { font-style: italic; }
 .tree-folder {
   display: flex;
   align-items: center;
@@ -630,6 +633,18 @@ body.resizing iframe, body.resizing .pane-body { pointer-events: none; }
 .plain th { background: var(--btn); }
 .plain hr { border: 0; border-top: 1px solid var(--border-strong); margin: 2em 0; }
 .plain img { max-width: 100%; }
+#preview pre.raw-file {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  font: 13px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#preview pre.raw-file code { font: inherit; white-space: inherit; overflow-wrap: inherit; }
+.seg button:disabled { opacity: 0.45; cursor: default; }
 .plain mark { background: color-mix(in srgb, var(--warn) 35%, transparent); color: inherit; }
 .plain .task-list-item { list-style: none; }
 .plain .task-list-item input { margin: 0 0.4em 0 -1.3em; }
