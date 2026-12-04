@@ -59,12 +59,31 @@
     guide: false, // showing the read-only guide instead of the scratch buffer
     raw: false, // a text file that isn't Markdown: shown as is, read-only
     diskHash: null, // hash of the version on disk we are based on
-    diskContent: '', // that version's text; dirty = editor differs from it
+    diskContent: '', // that version's text, with \n line endings like the
+    // editor's; dirty = editor differs from it
+    eol: '\n', // the line endings the file uses on disk, restored when saving
     exists: true,
     banner: null,
   };
 
   const isDirty = () => state.path !== null && !state.raw && cm.getValue() !== state.diskContent;
+
+  // The editor always works with \n. Keep the file's own line endings aside, so
+  // a CRLF file isn't "modified" on opening nor converted on saving (a file
+  // that mixes them is saved with the most common one).
+  const toEditor = (text) => text.replace(/\r\n?/g, '\n');
+  const toDisk = (text) => (state.eol === '\n' ? text : text.replace(/\n/g, state.eol));
+
+  // The version on disk is now this one (content null: it doesn't exist).
+  function setDisk(content, hash) {
+    state.exists = content !== null;
+    state.diskHash = hash;
+    state.diskContent = toEditor(content ?? '');
+    if (content === null) return; // if it's created again, same line endings
+    const crlf = content.split('\r\n').length - 1;
+    const lf = content.split('\n').length - 1 - crlf;
+    state.eol = crlf > lf ? '\r\n' : '\n';
+  }
 
   // There is nothing to preview in a raw file: one pane is enough.
   const layout = () => (state.raw ? 'preview' : ui.layout);
@@ -586,9 +605,8 @@
       applyLayout();
     }
     cm.setOption('readOnly', guide || raw);
-    state.exists = content !== null;
-    state.diskContent = content ?? '';
-    state.diskHash = hash;
+    state.eol = '\n';
+    setDisk(content, hash);
     state.source.setActive(path);
     hideBanner('conflict');
     hideBanner('deleted');
@@ -677,9 +695,7 @@
     }
     if (deleted || content === null) {
       if (!state.exists) return;
-      state.exists = false;
-      state.diskHash = null;
-      state.diskContent = '';
+      setDisk(null, null);
       updateChrome();
       showBanner('deleted', `«${path}» se eliminó del disco. Su contenido sigue aquí.`, state.raw ? [] : [
         ['Volver a crearlo', () => save({ force: true })],
@@ -689,11 +705,9 @@
     if (hash === state.diskHash) return;
     const wasMissing = !state.exists;
     hideBanner('deleted');
-    if (content === cm.getValue() || !isDirty()) {
-      state.diskHash = hash;
-      state.diskContent = content;
-      state.exists = true;
-      replaceFromDisk(content);
+    if (toEditor(content) === cm.getValue() || !isDirty()) {
+      setDisk(content, hash);
+      replaceFromDisk(state.diskContent);
       if (wasMissing) updateChrome();
       hideBanner('conflict');
       flash('actualizado desde disco');
@@ -706,9 +720,7 @@
   function conflict(content, hash) {
     showBanner('conflict', `«${basename(state.path)}» cambió en disco y aquí tienes cambios sin guardar.`, [
       ['Cargar la del disco', () => {
-        state.diskHash = hash;
-        state.diskContent = content ?? '';
-        state.exists = content !== null;
+        setDisk(content, hash);
         highlightNext = true;
         replaceFromDisk(state.diskContent);
         hideBanner();
@@ -716,9 +728,7 @@
       }],
       ['Conservar la mía', () => {
         // Rebase onto the disk version: the next save overwrites it.
-        state.diskHash = hash;
-        state.diskContent = content ?? '';
-        state.exists = content !== null;
+        setDisk(content, hash);
         hideBanner();
         if (ui.autosave) save();
         else flash('Ctrl+S para sobrescribir');
@@ -738,14 +748,12 @@
     saving = (async () => {
       let data;
       try {
-        data = await state.source.write(path, content, { baseHash: state.exists ? state.diskHash : null, force });
+        data = await state.source.write(path, toDisk(content), { baseHash: state.exists ? state.diskHash : null, force });
       } catch (err) {
         if (!(err instanceof SourceConflict)) throw err;
         if (path !== state.path) return;
-        if (err.content === content) {
-          state.exists = true;
-          state.diskHash = err.hash;
-          state.diskContent = content;
+        if (err.content !== null && toEditor(err.content) === content) {
+          setDisk(err.content, err.hash);
         } else {
           conflict(err.content, err.hash);
         }
@@ -1074,9 +1082,7 @@
     if (isDirty() && !confirm('¿Descartar los cambios sin guardar y recargar desde disco?')) return;
     try {
       const d = await fetchFile(state.path);
-      state.diskHash = d.hash;
-      state.diskContent = d.content ?? '';
-      state.exists = d.content !== null;
+      setDisk(d.content, d.hash);
       replaceFromDisk(state.diskContent);
       hideBanner();
       updateChrome();
@@ -1178,7 +1184,7 @@ ${wrap.innerHTML}
         showBanner('error', `No se pudo exportar a HTML: ${err.message}`, [['Cerrar', () => hideBanner()]], true);
       }
     } else {
-      downloadBlob(name, new Blob([src], { type: 'text/markdown;charset=utf-8' }));
+      downloadBlob(name, new Blob([state.path ? toDisk(src) : src], { type: 'text/markdown;charset=utf-8' }));
       flash('descargado');
     }
   }
